@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rules to Data Exchange Rate</title>
+<link rel="stylesheet" href="viz.css">
+<style>svg{display:block;width:100%;height:auto}</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Rules to Data Exchange Rate</h1><p class="sub" id="sub"></p></header>
+  <div class="kpis" id="kpis"></div>
+
+  <section>
+    <h2>Rules buy a lot, then start charging</h2>
+    <p class="lede">Accuracy against the number of labelled examples, one curve per rule budget. The
+      rules are keyword-to-class patterns written once from a held-out seed split that no model here
+      trains on, then frozen, so they are knowledge added to the system rather than a re-encoding of
+      the training data.</p>
+    <div class="card"><div id="chart-curves"></div></div>
+    <div class="verdict" id="verdict-curves"></div>
+  </section>
+
+  <section>
+    <h2>The exchange rate, and where it changes sign</h2>
+    <p class="lede">Labelled examples saved per rule, at each accuracy target. Positive means a rule
+      substitutes for data. Negative means the rules make you need more of it.</p>
+    <div class="card"><table>
+      <thead><tr><th>accuracy target</th><th>examples needed with no rules</th><th id="th-rules"></th></tr></thead>
+      <tbody id="exch-rows"></tbody>
+    </table></div>
+    <div class="verdict" id="verdict-exch"></div>
+  </section>
+
+  <footer id="footer"></footer>
+</div>
+<script src="data.js"></script>
+<script>
+(function () {
+  const D = window.EXCH;
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (n, a, t) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (t != null) e.textContent = t; return e; };
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const G = D.grid, base = G.find((g) => g.n_rules === 0);
+  const withRules = G.filter((g) => g.n_rules > 0);
+  const smallest = D.data_sizes[0], largest = D.data_sizes[D.data_sizes.length - 1];
+  const bestSmall = Math.max(...withRules.map((g) => g.curve[0].accuracy));
+  const baseSmall = base.curve[0].accuracy;
+  const baseLarge = base.curve[base.curve.length - 1].accuracy;
+  const worstLarge = Math.min(...withRules.map((g) => g.curve[g.curve.length - 1].accuracy));
+  const crossover = D.crossovers.length ? Math.min(...D.crossovers.map((c) => c.n_examples)) : null;
+
+  document.getElementById("sub").innerHTML =
+    `${D.dataset} &middot; ${D.n_test} test documents &middot; ${D.seeds.length} samples per point &middot; ` +
+    `rules written from ${D.seed_docs} held-out documents &middot; generated ${D.generated}`;
+
+  const kpis = [
+    { h: "At " + smallest + " examples", v: "+" + ((bestSmall - baseSmall) * 100).toFixed(0) + " pts", n: `rules take ${(baseSmall * 100).toFixed(0)}% to ${(bestSmall * 100).toFixed(0)}%`, cls: "pass" },
+    { h: "At " + largest + " examples", v: ((worstLarge - baseLarge) * 100).toFixed(1) + " pts", n: `rules take ${(baseLarge * 100).toFixed(1)}% down to ${(worstLarge * 100).toFixed(1)}%`, cls: "fail" },
+    { h: "Rules stop helping at", v: crossover + " examples", n: "for every rule budget tested", cls: "fail" },
+    { h: "Best rules alone", v: (Math.max(...withRules.map((g) => g.alone_accuracy)) * 100).toFixed(0) + "%", n: "no learning at all, chance is 25%" },
+  ];
+  document.getElementById("kpis").innerHTML = kpis
+    .map((k) => `<div class="kpi"><h3>${k.h}</h3><div class="v ${k.cls || ""}">${k.v}</div><div class="n">${k.n}</div></div>`)
+    .join("");
+
+  (function () {
+    const W = 680, Ht = 340, pad = { l: 62, r: 140, t: 20, b: 50 };
+    const svg = el("svg", { viewBox: `0 0 ${W} ${Ht}` });
+    const xs = D.data_sizes;
+    const lo = Math.log10(xs[0]), hi = Math.log10(xs[xs.length - 1]);
+    const px = (n) => pad.l + (Math.log10(n) - lo) / (hi - lo) * (W - pad.l - pad.r);
+    const py = (v) => pad.t + (1 - (v - 0.2) / 0.75) * (Ht - pad.t - pad.b);
+    [0.25, 0.4, 0.6, 0.8, 0.9].forEach((v) => {
+      svg.appendChild(el("line", { x1: pad.l, y1: py(v), x2: W - pad.r, y2: py(v), stroke: v === 0.25 ? css("--muted") : css("--rule"), "stroke-width": 1, "stroke-dasharray": v === 0.25 ? "4 3" : "" }));
+      svg.appendChild(el("text", { x: pad.l - 8, y: py(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 9.5, "font-family": "ui-monospace,monospace" }, (v * 100).toFixed(0)));
+    });
+    svg.appendChild(el("text", { x: W - pad.r - 4, y: py(0.25) - 5, "text-anchor": "end", fill: css("--muted"), "font-size": 9.5, "font-family": "ui-monospace,monospace" }, "chance"));
+    if (crossover) {
+      svg.appendChild(el("line", { x1: px(crossover), y1: pad.t, x2: px(crossover), y2: Ht - pad.b, stroke: css("--fail"), "stroke-width": 1.5, "stroke-dasharray": "4 3" }));
+      svg.appendChild(el("text", { x: px(crossover) + 5, y: pad.t + 12, fill: css("--fail"), "font-size": 9.5, "font-family": "ui-monospace,monospace" }, "rules stop helping"));
+    }
+    const PAL = ["--ink", "--muted", "--signal", "--accent", "--fail"];
+    G.forEach((g, i) => {
+      const c = css(PAL[i % PAL.length]);
+      const pts = g.curve.map((k) => [px(k.n), py(k.accuracy)]);
+      svg.appendChild(el("path", { d: pts.map((q, j) => `${j ? "L" : "M"}${q[0]},${q[1]}`).join(" "), fill: "none", stroke: c, "stroke-width": g.n_rules === 0 ? 3 : 2 }));
+      pts.forEach((q) => svg.appendChild(el("circle", { cx: q[0], cy: q[1], r: 2.5, fill: c })));
+      const y = pad.t + 14 + i * 19;
+      svg.appendChild(el("line", { x1: W - pad.r + 14, y1: y - 4, x2: W - pad.r + 28, y2: y - 4, stroke: c, "stroke-width": g.n_rules === 0 ? 3 : 2.5 }));
+      svg.appendChild(el("text", { x: W - pad.r + 33, y: y, fill: css("--ink"), "font-size": 10, "font-family": "ui-monospace,monospace" }, g.n_rules === 0 ? "no rules" : `${g.n_rules} rules`));
+    });
+    xs.forEach((n) => svg.appendChild(el("text", { x: px(n), y: Ht - pad.b + 16, "text-anchor": "middle", fill: css("--muted"), "font-size": 9, "font-family": "ui-monospace,monospace" }, n)));
+    svg.appendChild(el("text", { x: (pad.l + W - pad.r) / 2, y: Ht - 5, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, "labelled training examples (log scale)"));
+    svg.appendChild(el("text", { x: 14, y: (pad.t + Ht - pad.b) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 14 ${(pad.t + Ht - pad.b) / 2})` }, "test accuracy (%)"));
+    document.getElementById("chart-curves").appendChild(svg);
+  })();
+
+  document.getElementById("verdict-curves").innerHTML =
+    `<b>With ${smallest} labelled examples, adding rules takes accuracy from ${(baseSmall * 100).toFixed(0)}% to ${(bestSmall * 100).toFixed(0)}%. With ${largest}, the same kind of rules take ${(baseLarge * 100).toFixed(1)}% down to ${(worstLarge * 100).toFixed(1)}%.</b> ` +
+    `The curves cross at ${crossover} examples, and they cross for every rule budget tested, from ${Math.min(...withRules.map((g) => g.n_rules))} rules to ${Math.max(...withRules.map((g) => g.n_rules))}. Adding more rules does not move the crossing point, it only changes how much you gain before it and how much you pay after. ` +
+    `The mechanism is not mysterious. A keyword feature is a strong, coarse prior. When the model has almost nothing to learn from, a coarse prior is far better than nothing. Once there is enough data to learn a finer decision boundary, the same feature is a shortcut the model keeps taking, and the words that best separate ${D.seed_docs} seed documents are not the words that best separate the full distribution.`;
+
+  document.getElementById("th-rules").textContent = "examples saved per rule";
+  document.getElementById("exch-rows").innerHTML = D.exchange.map((row) => {
+    const cells = Object.entries(row.per_rule).map(([k, v]) => {
+      if (!v) return `<span style="color:var(--muted)">${k}: n/a</span>`;
+      const c = v.per_rule_worth > 0 ? "var(--pass)" : "var(--fail)";
+      return `<span style="color:${c}">${k}: ${v.per_rule_worth > 0 ? "+" : ""}${v.per_rule_worth.toFixed(1)}</span>`;
+    }).join(" &nbsp; ");
+    return `<tr><td class="terms">${(row.target * 100).toFixed(0)}%</td>
+      <td class="num">${row.baseline_examples ? row.baseline_examples.toFixed(0) : "n/a"}</td>
+      <td style="font-family:var(--mono);font-size:12px">${cells}</td></tr>`;
+  }).join("");
+
+  const first = D.exchange[0], last = D.exchange[D.exchange.length - 1];
+  document.getElementById("verdict-exch").innerHTML =
+    `<b>The exchange rate is not a constant. It changes sign.</b> ` +
+    `At a ${(first.target * 100).toFixed(0)}% target a rule is worth roughly ${Math.max(...Object.values(first.per_rule).filter(Boolean).map((v) => v.per_rule_worth)).toFixed(1)} labelled examples. At ${(last.target * 100).toFixed(0)}% every rule budget has a negative rate: the systems with rules need more data to reach the same accuracy than the system without them, and the largest budget never reaches it at all within the data available. ` +
+    `So the honest answer to "should we write rules or label data" is that it depends entirely on which accuracy you are trying to reach, and the two regimes give opposite advice. Rules are a way to buy a working prototype cheaply. They are not a way to buy a good system, and the moment they stop paying is early: ${crossover} labelled examples, which on this task is about a morning's work.`;
+
+  document.getElementById("footer").textContent =
+    `run in ${D.runtime_seconds}s · rules frozen from a held-out seed split, never fitted on the training pool · results/exchange.json`;
+})();
+</script>
+</body>
+</html>
